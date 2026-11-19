@@ -2906,6 +2906,9 @@
                             // one: wait until the result has settled.
                             const settled = () => app.pm.qc && !app.pm.qcLoading;
                             await t.wait(600);
+                            // select() clears the result; when the request itself didn't change (the same logs
+                            // were already selected), nothing would run the check again, so run it here.
+                            if (!app.pm.qc && !app.pm.qcLoading && app.pmQcRequest) app.pmRunQc(app.pmQcRequest);
                             await t.until(settled, 90000, 'the data-quality check');
                             await t.wait(900);
                             await t.until(settled, 90000, 'the data-quality check');
