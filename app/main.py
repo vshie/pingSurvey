@@ -21,7 +21,7 @@ except ImportError as e:
     _contour_import_error = str(e)
     print(f"Post-mission processing unavailable: {e}")
 
-VERSION = "1.3.1"
+VERSION = "1.3.0-beta.1"
 
 # Logs live on the BlueOS host bind mount; overridable for local development.
 LOGS_DIR = os.environ.get('PING_SURVEY_LOGS_DIR', '/app/logs')
