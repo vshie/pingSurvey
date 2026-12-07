@@ -572,15 +572,19 @@ class PingSetup:
         except Exception as e:
             reason = str(e) if isinstance(e, SetupError) else f'{type(e).__name__}: {e}'
             self._set_fix('running', f'{reason}. Putting the previous setup back…')
-            try:
-                set_autopilot_serials(before_serials)
-                set_ping_ignored_ports(before_ignored)
-                set_params(sysid, {k: v[0] for k, v in before_params.items()}, types)
-                restart_autopilot()
-                _wait_for_autopilot(sysid)
-                restored = 'The previous setup is back, with the autopilot reading the Ping.'
-            except Exception as e2:
-                restored = f'Putting the previous setup back also failed ({e2}); check the autopilot settings.'
+            # Every step is tried even if one fails (e.g. the Ping service is down), autopilot first, so as much
+            # as possible is restored; whatever couldn't be is named.
+            failed = []
+            for what, step in (('autopilot parameters', lambda: set_params(sysid, {k: v[0] for k, v in before_params.items()}, types)),
+                               ("autopilot's serial ports", lambda: set_autopilot_serials(before_serials)),
+                               ('autopilot restart', lambda: (restart_autopilot(), _wait_for_autopilot(sysid))),
+                               ("Ping service's ignored ports", lambda: set_ping_ignored_ports(before_ignored))):
+                try:
+                    step()
+                except Exception as e2:
+                    failed.append(f'{what} ({e2})')
+            restored = ('The previous setup is back, with the autopilot reading the Ping.' if not failed else
+                        'Could not put back: ' + '; '.join(failed) + '. Check these in BlueOS.')
             result = diagnose(apply_auto=True)
             with self._lock:
                 self._latest = result

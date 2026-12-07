@@ -6,8 +6,11 @@ up for the rest of the session and no DISTANCE_SENSOR messages are ever sent. A 
 UART such as /dev/ttyAMA2 never disappears, so the service never tries again on its own.
 
 Restarting the service makes it probe again. BlueOS runs each core service under a
-run-service loop that restarts it when it exits with an error, so stopping the Ping
-service's Python process (through Commander's host-command API) is enough.
+run-service loop that restarts it when it exits with an error, so killing the Ping
+service's Python process (through Commander's host-command API) is enough. It must be
+SIGKILL: on SIGTERM the service shuts down cleanly with exit code 0, which run-service
+takes as "completed successfully" and does not restart, leaving BlueOS without a Ping
+service until it reboots.
 """
 
 import os
@@ -24,8 +27,8 @@ COMMANDER_URL = f'{BLUEOS}/commander/v1.0/command/host'
 
 # Only the Ping service's own Python process; not the run-service / sudo / bash wrappers
 # around it, whose command lines also contain the script path. Stopping the wrapper
-# would leave the service stopped.
-RESTART_COMMAND = "docker exec blueos-core pkill -f '^[^ ]*python[^ ]* [^ ]*/services/ping/main[.]py'"
+# would leave the service stopped. -9 so it exits with an error and run-service restarts it.
+RESTART_COMMAND = "docker exec blueos-core pkill -9 -f '^[^ ]*python[^ ]* [^ ]*/services/ping/main[.]py'"
 
 STALE_AFTER_S = 3.0        # DISTANCE_SENSOR older than this is not live data
 AUTO_REDETECT_AFTER_S = 6  # seconds of logging without depth before re-detecting automatically
