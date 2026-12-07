@@ -223,13 +223,39 @@ def enable_ping_mavlink(port):
         raise SetupError(f'BlueOS did not switch on the Ping output ({r.status_code})')
 
 
-def autopilot_serials():
-    """{SERIALn: device} for the ports BlueOS hands to ArduPilot (Navigator and other Linux boards)."""
+def autopilot_serial_list():
+    """The ports BlueOS hands to ArduPilot, as BlueOS lists them ([{port: letter, endpoint: device}]).
+
+    Only on Navigator and other Linux boards, where ArduPilot runs on the vehicle computer; empty for a
+    separate flight controller such as a Pixhawk.
+    """
     try:
         serials = requests.get(f'{AUTOPILOT_URL}/serials', timeout=5).json()
     except (requests.RequestException, ValueError):
-        return {}
-    return {SERIAL_LETTERS[s['port']]: s.get('endpoint') for s in serials if s.get('port') in SERIAL_LETTERS}
+        return []
+    return serials if isinstance(serials, list) else []
+
+
+def autopilot_serials():
+    """{SERIALn: device} for the ports BlueOS hands to ArduPilot."""
+    return {SERIAL_LETTERS[s['port']]: s.get('endpoint') for s in autopilot_serial_list() if s.get('port') in SERIAL_LETTERS}
+
+
+def set_autopilot_serials(serials):
+    """Replace the ports BlueOS hands to ArduPilot (takes effect when the autopilot restarts)."""
+    r = requests.put(f'{AUTOPILOT_URL}/serials', json=serials, timeout=10)
+    if r.status_code != 200:
+        raise SetupError(f"BlueOS did not change the autopilot's serial ports ({r.status_code})")
+
+
+def ping_ignored_ports():
+    return requests.get(f'{BLUEOS}/ping/v1.0/ignored_ports', timeout=5).json()
+
+
+def set_ping_ignored_ports(ports):
+    r = requests.post(f'{BLUEOS}/ping/v1.0/ignored_ports', json=sorted(ports), timeout=5)
+    if r.status_code != 200:
+        raise SetupError(f"BlueOS did not change the Ping service's ignored ports ({r.status_code})")
 
 
 def autopilot_board():
@@ -365,6 +391,31 @@ def diagnose(apply_auto=True):
                 dict(_fix('fix_ardupilot_ping', 'Fix the Ping settings', port_fixes,
                           f'Sets {names}, then restarts the autopilot.'), blocked=blocked)))
 
+    if ardupilot_ping and not blueos_ping:
+        on_computer = [n for n in rangefinder_ports if serial_map.get(n)]
+        if len(on_computer) == 1:
+            n = on_computer[0]
+            device = serial_map[n]
+            move = _fix('move_to_blueos', 'Move the Ping to the BlueOS Ping service',
+                        {'RNGFND1_TYPE': RNGFND_MAVLINK, 'RNGFND1_ORIENT': ORIENT_DOWN, f'SERIAL{n}_PROTOCOL': -1},
+                        f'Takes {device} (SERIAL{n}) away from the autopilot so the BlueOS Ping service can read the Ping, '
+                        'and sets the autopilot to use the Ping service\'s readings instead. The autopilot and the Ping '
+                        'service restart; if BlueOS can\'t find the Ping within a minute, everything is put back as it was.')
+            move.update(blocked=blocked, serial=n, device=device)
+            ap = next((x for x in out['sources'] if x['kind'] == 'ardupilot'), None)
+            rate = f"now {ap['hz']} times a second, and once a second again whenever the autopilot restarts" if ap else 'once a second by default'
+            problems.append(_problem(
+                'move_to_blueos', 'info', 'The Ping could send depth faster through BlueOS',
+                f'The autopilot reads the Ping on SERIAL{n} ({device}) and passes its depth on ({rate}). The BlueOS Ping '
+                'service reads it directly, about five times a second with the Ping\'s own confidence, and is how a '
+                'BlueBoat is normally set up.', move))
+        elif rangefinder_ports and not serial_map:
+            problems.append(_problem(
+                'rewire_for_blueos', 'info', 'The Ping is wired to the flight controller',
+                "The autopilot's serial ports belong to a separate flight controller, which the vehicle computer can't "
+                'read. To use the BlueOS Ping service (about five readings a second), wire the Ping to the vehicle '
+                'computer instead, by USB with a BLUART adapter or to a free serial port, then check again.'))
+
     source = out['source']
     if source and source['kind'] == 'ardupilot' and source['hz'] < SLOW_HZ:
         if apply_auto and sysid is not None:
@@ -399,6 +450,21 @@ def diagnose(apply_auto=True):
                 'BlueOS lists the Ping and its MAVLink output is on, but no readings arrive. Check the Ping is in '
                 'the water (it reads nothing in air) and its cable is seated.'))
     return out
+
+
+def _wait_for_autopilot(sysid, timeout=90):
+    """Wait until the autopilot's heartbeat is fresh again after a restart."""
+    end = time.time() + timeout
+    time.sleep(5)
+    while time.time() < end:
+        try:
+            hb = requests.get(f'{M2R}/vehicles/{sysid}/components/1/messages/HEARTBEAT', timeout=3).json()
+            if (_age_s(hb) or 99) < 3:
+                return
+        except (requests.RequestException, ValueError):
+            pass
+        time.sleep(2)
+    raise SetupError("The autopilot didn't come back after restarting")
 
 
 class PingSetup:
@@ -461,6 +527,75 @@ class PingSetup:
         threading.Thread(target=self._run_fix, args=(fix_id,), daemon=True).start()
         return True
 
+    def _run_move(self, current, fix):
+        """Move a Ping the autopilot reads to the BlueOS Ping service, putting everything back if it fails."""
+        sysid, n, device = current['autopilot']['system'], fix['serial'], fix['device']
+        changes = {c['param']: c['to'] for c in fix['changes']}
+        before_params = read_params(sysid, list(changes))
+        before_serials = autopilot_serial_list()
+        before_ignored = ping_ignored_ports()
+        types = {k: v[1] for k, v in before_params.items()}
+        try:
+            self._set_fix('running', f'Taking {device} away from the autopilot and setting it to use the BlueOS Ping service…')
+            set_params(sysid, changes, types)
+            letter = next(s['port'] for s in before_serials if s.get('endpoint') == device)
+            set_autopilot_serials([s for s in before_serials if s.get('port') != letter])
+            if device in before_ignored:
+                set_ping_ignored_ports([p for p in before_ignored if p != device])
+            self._set_fix('running', 'Restarting the autopilot so it lets go of the port…')
+            restart_autopilot()
+            _wait_for_autopilot(sysid)
+            self._set_fix('running', f'Restarting the BlueOS Ping service so it looks for the Ping on {device}…')
+            error = sonar_watchdog.restart_ping_service()
+            if error:
+                raise SetupError(error)
+            end = time.time() + 60
+            found = None
+            while time.time() < end and not found:
+                time.sleep(3)
+                sensors, _ = ping_service_sensors()
+                found = next((s for s in sensors or [] if s['port'] == device), None)
+            if not found:
+                raise SetupError(f"BlueOS didn't find the Ping on {device}")
+            if not found['mavlink']:
+                enable_ping_mavlink(device)
+            self._set_fix('running', 'Waiting for the first readings from the BlueOS Ping service…')
+            end = time.time() + 20
+            source = None
+            while time.time() < end:
+                time.sleep(2)
+                source = choose_source(depth_sources(vehicles_tree()))
+                if source and source['kind'] == 'blueos_ping':
+                    break
+            if not (source and source['kind'] == 'blueos_ping'):
+                raise SetupError('The BlueOS Ping service found the Ping, but no readings arrived')
+        except Exception as e:
+            reason = str(e) if isinstance(e, SetupError) else f'{type(e).__name__}: {e}'
+            self._set_fix('running', f'{reason}. Putting the previous setup back…')
+            try:
+                set_autopilot_serials(before_serials)
+                set_ping_ignored_ports(before_ignored)
+                set_params(sysid, {k: v[0] for k, v in before_params.items()}, types)
+                restart_autopilot()
+                _wait_for_autopilot(sysid)
+                restored = 'The previous setup is back, with the autopilot reading the Ping.'
+            except Exception as e2:
+                restored = f'Putting the previous setup back also failed ({e2}); check the autopilot settings.'
+            result = diagnose(apply_auto=True)
+            with self._lock:
+                self._latest = result
+            self._set_fix('failed', f'{reason}. {restored}')
+            if self._on_change:
+                self._on_change()
+            return
+        result = diagnose(apply_auto=True)
+        with self._lock:
+            self._latest = result
+        self._set_fix('done', f"Done: the BlueOS Ping service now reads the Ping on {device}, {source['hz']} times a second, "
+                              'and the autopilot uses its readings.')
+        if self._on_change:
+            self._on_change()
+
     def _set_fix(self, state, message):
         with self._lock:
             self._fix.update(state=state, message=message, at=time.time())
@@ -475,6 +610,9 @@ class PingSetup:
             if fix['blocked']:
                 self._set_fix('failed', fix['blocked'])
                 return
+            if fix_id == 'move_to_blueos':
+                self._run_move(current, fix)
+                return
             sysid = current['autopilot']['system']
             changes = {c['param']: c['to'] for c in fix['changes']}
             types = {}
@@ -484,16 +622,7 @@ class PingSetup:
             set_params(sysid, changes, types)
             self._set_fix('running', 'Restarting the autopilot so the new settings take effect…')
             restart_autopilot()
-            end = time.time() + 90
-            time.sleep(5)
-            while time.time() < end:            # back when its heartbeat is fresh again
-                try:
-                    hb = requests.get(f'{M2R}/vehicles/{sysid}/components/1/messages/HEARTBEAT', timeout=3).json()
-                    if (_age_s(hb) or 99) < 3:
-                        break
-                except (requests.RequestException, ValueError):
-                    pass
-                time.sleep(2)
+            _wait_for_autopilot(sysid)
             time.sleep(5)                       # let the rangefinder start
             result = diagnose(apply_auto=True)
             with self._lock:

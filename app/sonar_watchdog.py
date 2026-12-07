@@ -47,6 +47,20 @@ def ping_service_sensors():
         return None, f"Could not reach the BlueOS Ping service ({type(e).__name__})"
 
 
+def restart_ping_service():
+    """Restart the BlueOS Ping service so it probes the serial ports again. Returns an error message, or None."""
+    try:
+        response = requests.post(COMMANDER_URL, timeout=20, params={
+            'command': RESTART_COMMAND, 'i_know_what_i_am_doing': 'true'})
+        response.raise_for_status()
+        result = response.json()
+    except Exception as e:
+        return f"Could not ask BlueOS to restart the Ping service ({type(e).__name__})."
+    if result.get('return_code') not in (0, '0'):
+        return "BlueOS did not restart the Ping service (the service process was not found)."
+    return None
+
+
 def distance_age_s(distance_json):
     """Seconds since mavlink2rest last received this DISTANCE_SENSOR message, or None."""
     try:
@@ -174,18 +188,9 @@ class SonarWatchdog:
             return
 
         self._set('running', 'BlueOS has not detected a Ping. Restarting the BlueOS Ping service so it looks again…')
-        try:
-            response = requests.post(COMMANDER_URL, timeout=20, params={
-                'command': RESTART_COMMAND, 'i_know_what_i_am_doing': 'true'})
-            response.raise_for_status()
-            result = response.json()
-        except Exception as e:
-            self._set('failed', f"Could not ask BlueOS to restart the Ping service ({type(e).__name__}). "
-                                "Restart BlueOS to make it look for the Ping again.")
-            return
-        if result.get('return_code') not in (0, '0'):
-            self._set('failed', "BlueOS did not restart the Ping service (the service process was not found). "
-                                "Restart BlueOS to make it look for the Ping again.")
+        error = restart_ping_service()
+        if error:
+            self._set('failed', f"{error} Restart BlueOS to make it look for the Ping again.")
             return
 
         self._set('running', 'Ping service restarted; waiting for it to find the Ping…')
