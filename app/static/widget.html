@@ -351,7 +351,9 @@
                     }
                     if (s.receiving_depth || (s.seconds_without_depth || 0) < 3) return '';
                     return `The Ping has sent no reading for ${Math.round(s.seconds_without_depth)} s` +
-                        (s.rows ? `; ${s.rows_without_depth} of ${s.rows} rows have no depth.` : '.');
+                        (s.rows ? `; ${s.rows_without_depth} of ${s.rows} rows have no depth.` : '.') +
+                        // What the extension's Ping setup check found (full details in its Ping setup panel)
+                        (s.setup_problem ? ` ${s.setup_problem.title}.` : '');
                 },
                 confidenceClass() {
                     if (this.confidence === '--') return '';

@@ -41,22 +41,30 @@ _offline_maps_dir_verified = False
 _system_id_cache = None
 _system_id_detected = False     # False when _system_id_cache is only the default of 1
 _distance_ids_cache = None
+_distance_source = None          # the ping_setup source dict behind _distance_ids_cache
+_distance_checked_at = 0         # when a depth source was last looked for (none found yet)
 _urls_cache = None
 _cache_size_bytes = 0
 _cache_size_last_check = 0
 
 
 def _forget_distance_sensor():
-    """Re-detect which component publishes DISTANCE_SENSOR on the next logged row."""
-    global _distance_ids_cache, _urls_cache
+    """Choose the depth source again on the next logged row."""
+    global _distance_ids_cache, _distance_source, _distance_checked_at, _urls_cache
     _distance_ids_cache = None
+    _distance_source = None
+    _distance_checked_at = 0
     _urls_cache = None
 
 
 import cockpit_link
 import data_sharing
+import ping_setup
 import sonar_watchdog
-sonar = sonar_watchdog.SonarWatchdog(on_redetected=_forget_distance_sensor)
+# Finds how the Ping is connected and fixes what it can (see ping_setup.py).
+ping_check = ping_setup.PingSetup(on_change=_forget_distance_sensor)
+sonar = sonar_watchdog.SonarWatchdog(on_redetected=_forget_distance_sensor,
+                                     check_setup=lambda: ping_check.check(apply_auto=True, wait=True))
 _CACHE_SIZE_CHECK_INTERVAL = 60  # Only recalculate cache size every 60 seconds
 
 # Map tile sources
@@ -306,15 +314,6 @@ def _probe_system_id_via_gps(max_vehicle_id=100):
     return None
 
 
-def _distance_payload_valid(payload):
-    """Basic plausibility check that a DISTANCE_SENSOR payload is real."""
-    if not isinstance(payload, dict):
-        return False
-    message = payload.get("message", {})
-    return isinstance(message, dict) and (
-        "current_distance" in message or "min_distance" in message or "max_distance" in message)
-
-
 def get_system_id():
     """Detect the correct system ID by checking available vehicles and their autopilot types."""
     global _system_id_cache, _system_id_detected
@@ -371,59 +370,29 @@ def get_system_id():
         return 1
 
 def get_distance_sensor_ids():
-    """Detect the (vehicle_id, component_id) that publishes DISTANCE_SENSOR.
+    """(system id, component id) of the DISTANCE_SENSOR to log.
 
-    Best-of-both detection:
-      1) Fast path: on the nav system ID, probe common component IDs (194-200) --
-         handles a Ping published under a non-standard component on the same vehicle.
-      2) Fallback: probe vehicle IDs 1-100 on component 194 -- handles a Ping
-         published under a different system ID than the autopilot.
+    Chosen from everything mavlink2rest has (ping_setup.choose_source): a live, downward reading, from the
+    BlueOS Ping service if it sends one, else from the autopilot (a Ping wired to it). Until one is live,
+    the autopilot's id with component 194 stands in, and it is looked for again every few seconds.
     """
-    global _distance_ids_cache
-
-    # Return cached value if available
+    global _distance_ids_cache, _distance_source, _distance_checked_at
     if _distance_ids_cache is not None:
         return _distance_ids_cache
-
-    system_id = get_system_id()
-    common_components = [194, 195, 196, 197, 198, 199, 200]
-
-    try:
-        # 1) Same vehicle, varying component (fast: up to 7 probes)
-        for component_id in common_components:
-            try:
-                response = requests.get(
-                    f"{base_url}/vehicles/{system_id}/components/{component_id}/messages/DISTANCE_SENSOR",
-                    timeout=3)
-                if response.status_code == 200 and _distance_payload_valid(response.json()):
-                    print(f"Found distance sensor at vehicle {system_id}, component {component_id}")
-                    _distance_ids_cache = (system_id, component_id)
-                    return _distance_ids_cache
-            except Exception:
-                pass
-
-        # 2) Different vehicle ID, standard component 194
-        for candidate_id in range(1, 101):
-            if candidate_id == system_id:
-                continue
-            try:
-                response = requests.get(
-                    f"{base_url}/vehicles/{candidate_id}/components/194/messages/DISTANCE_SENSOR",
-                    timeout=0.75)
-                if response.status_code == 200 and _distance_payload_valid(response.json()):
-                    print(f"Found distance sensor at vehicle {candidate_id}, component 194")
-                    _distance_ids_cache = (candidate_id, 194)
-                    return _distance_ids_cache
-            except Exception:
-                pass
-
-        print("Warning: No distance sensor found, defaulting to nav system ID with component 194")
-        _distance_ids_cache = (system_id, 194)
-        return _distance_ids_cache
-    except Exception as e:
-        print(f"Warning: Error detecting distance sensor: {e}, defaulting to component 194")
-        _distance_ids_cache = (system_id, 194)
-        return _distance_ids_cache
+    if time.time() - _distance_checked_at >= 5:
+        _distance_checked_at = time.time()
+        try:
+            source = ping_setup.choose_source(ping_setup.depth_sources(ping_setup.vehicles_tree()))
+        except Exception as e:
+            print(f"Warning: could not look for a depth source: {e}")
+            source = None
+        if source:
+            print(f"Depth from {'the BlueOS Ping service' if source['kind'] == 'blueos_ping' else 'the autopilot'}: "
+                  f"system {source['system']}, component {source['component']} ({source['hz']} Hz)")
+            _distance_source = source
+            _distance_ids_cache = (source['system'], source['component'])
+            return _distance_ids_cache
+    return (get_system_id(), 194)
 
 def get_urls():
     """Get the correct URLs based on the detected nav and distance-sensor IDs."""
@@ -435,12 +404,14 @@ def get_urls():
     
     nav_id = get_system_id()
     distance_vehicle, distance_component = get_distance_sensor_ids()
-    _urls_cache = {
+    urls = {
         'distance': f"{base_url}/vehicles/{distance_vehicle}/components/{distance_component}/messages/DISTANCE_SENSOR",
         'gps': f"{base_url}/vehicles/{nav_id}/components/1/messages/GLOBAL_POSITION_INT",
         'yaw': f"{base_url}/vehicles/{nav_id}/components/1/messages/ATTITUDE"
     }
-    return _urls_cache
+    if _distance_ids_cache is not None:      # keep looking for a depth source until one is found
+        _urls_cache = urls
+    return urls
 
 def main(session):
     global row_counter
@@ -459,9 +430,18 @@ def main(session):
     urls = get_urls()
     print(f"Using system ID: {get_system_id()}")
     sonar.start_session()
+    # Check how the Ping is connected and apply the harmless fixes (e.g. switch on the BlueOS Ping
+    # service's MAVLink output, ask the autopilot for depth 5 times a second); again every minute, since
+    # the autopilot forgets the faster rate when it restarts.
+    ping_check.check(apply_auto=True)
+    last_setup_check = time.time()
+    depth_stale_since = None
 
     while logging_active and session == _log_session: # Main loop for logging data
-        urls = get_urls()  # cached; re-detected after the Ping service finds the Ping again
+        urls = get_urls()  # cached once a depth source is found; chosen again if it goes quiet
+        if time.time() - last_setup_check > 60:
+            ping_check.check(apply_auto=True)
+            last_setup_check = time.time()
         # Timeouts keep one stalled mavlink2rest request from freezing the log.
         try:
             distance_response = requests.get(urls['distance'], timeout=2)
@@ -544,6 +524,16 @@ def main(session):
             altitude = gps_data['alt'] / 1000  # GLOBAL_POSITION_INT.alt is in mm
             row = [unix_timestamp, date, timenow, distance, confidence, yaw, roll, pitch, latitude, longitude, altitude, position_depth_delta_ms]
             sonar.record_row(distance_json, distance)
+            # The chosen depth source has gone quiet for 5 s: choose again (the Ping may now reach us
+            # another way, e.g. after the BlueOS Ping service restarted).
+            age = sonar_watchdog.distance_age_s(distance_json) if distance_json is not None else None
+            if age is not None and age <= sonar_watchdog.STALE_AFTER_S:
+                depth_stale_since = None
+            elif depth_stale_since is None:
+                depth_stale_since = time.time()
+            elif _distance_ids_cache is not None and time.time() - depth_stale_since > 5:
+                _forget_distance_sensor()
+                depth_stale_since = None
             with _state_lock:
                 data = row
             _live_sounding(row)
@@ -962,6 +952,9 @@ def status():
     with _state_lock:
         state = {"logging_active": logging_active, "simulation_active": simulation_active}
     state["sonar"] = sonar.status()
+    # The latest Ping setup check's main problem, so the banners can say what is actually wrong
+    diagnosis = ping_check.status()['diagnosis'] or {}
+    state["sonar"]["setup_problem"] = next((p for p in diagnosis.get('problems', []) if p['level'] == 'error'), None)
     return state
 
 
@@ -976,13 +969,50 @@ def sonar_check():
             age = sonar_watchdog.distance_age_s(response.json())
     except Exception:
         pass
+    diagnosis = ping_check.status()['diagnosis'] or {}
     return jsonify({
         'ping_service_error': error,
         'sensors': sensors,
         'distance_age_s': None if age is None else round(age, 1),
         'receiving': age is not None and age <= sonar_watchdog.STALE_AFTER_S,
         'redetect': sonar.status()['redetect'],
+        # From the latest Ping setup check, so the banner can name the actual problem
+        'setup': diagnosis.get('setup'),
+        'setup_problem': next((p for p in diagnosis.get('problems', []) if p['level'] == 'error'), None),
     })
+
+
+@app.route('/ping_setup')
+def ping_setup_status():
+    """How the Ping is connected, what's wrong and the fixes (runs a check first if none has run yet)."""
+    status = ping_check.status()
+    if status['diagnosis'] is None:
+        ping_check.check(apply_auto=True, wait=True)
+        status = ping_check.status()
+    return jsonify(status)
+
+
+@app.route('/ping_setup/check', methods=['POST'])
+def ping_setup_check():
+    """Check again now, applying the harmless fixes."""
+    ping_check.check(apply_auto=True, wait=True)
+    return jsonify(ping_check.status())
+
+
+@app.route('/ping_setup/fix', methods=['POST'])
+def ping_setup_fix():
+    """Apply a confirmed fix (changes autopilot parameters and restarts it; refused while armed)."""
+    fix_id = str((request.get_json(silent=True) or {}).get('id') or '')
+    started = ping_check.apply_fix(fix_id)
+    return jsonify(ping_check.status()), (202 if started else 409)
+
+
+def _initial_ping_check():
+    time.sleep(15)          # let BlueOS and the autopilot settle after a boot
+    ping_check.check(apply_auto=True)
+
+
+threading.Thread(target=_initial_ping_check, daemon=True).start()
 
 
 @app.route('/sonar_redetect', methods=['POST'])

@@ -58,6 +58,7 @@
         
         .map-container {
             position: relative;
+            isolation: isolate;   /* keeps Leaflet's z-indexes (up to 1000) below dialogs */
             width: 100%;
             height: 400px;
             margin-bottom: 16px;
@@ -643,6 +644,7 @@
         }
         .pm-map-wrap {
             position: relative;
+            isolation: isolate;   /* keeps Leaflet's z-indexes (up to 1000) below dialogs */
             min-height: 0;
             border-radius: 8px;
             overflow: hidden;
@@ -798,6 +800,128 @@
         .pm-vertex {
             cursor: move;
             touch-action: none;
+        }
+        /* ---------- Ping setup ---------- */
+        .sonar-banner__actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-left: 12px;
+        }
+        .ps-card {
+            background-color: #1E1E1E !important;
+        }
+        .ps-title {
+            font-size: 1.1rem !important;
+        }
+        .ps-loading,
+        .ps-fixed,
+        .ps-fixjob {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 6px 0;
+            color: #ddd;
+        }
+        .ps-path {
+            display: flex;
+            gap: 10px;
+            align-items: flex-start;
+            padding: 10px 12px;
+            border-radius: 6px;
+            margin-bottom: 10px;
+            background: rgba(255, 255, 255, 0.04);
+            border-left: 3px solid #ff5252;
+        }
+        .ps-path--ok {
+            border-left-color: #4CAF50;
+        }
+        .ps-path__chain {
+            color: white;
+            font-weight: 600;
+        }
+        .ps-path__sub,
+        .ps-hint {
+            font-size: 0.85rem;
+            color: #aaa;
+        }
+        .ps-fixjob--failed {
+            color: #ff8a80;
+        }
+        .ps-allgood {
+            color: #A5D6A7;
+            margin: 8px 0;
+        }
+        .ps-problem {
+            border-left: 3px solid #90CAF9;
+            padding: 6px 0 8px 10px;
+            margin: 10px 0;
+        }
+        .ps-problem--error {
+            border-left-color: #ff5252;
+        }
+        .ps-problem--warning {
+            border-left-color: #FFB74D;
+        }
+        .ps-problem__title {
+            color: white;
+            font-weight: 600;
+        }
+        .ps-problem__detail {
+            color: #ccc;
+            font-size: 0.9rem;
+            margin: 2px 0 6px;
+        }
+        .ps-confirm {
+            background: rgba(33, 150, 243, 0.08);
+            border-radius: 6px;
+            padding: 8px 10px;
+            color: #ddd;
+            font-size: 0.9rem;
+        }
+        .ps-confirm ul {
+            margin: 4px 0;
+        }
+        .ps-actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin-top: 6px;
+        }
+        .ps-details {
+            margin-top: 8px;
+        }
+        .ps-details .v-expansion-panel {
+            background: transparent !important;
+        }
+        .ps-section {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #9ccc65;
+            margin: 10px 0 4px;
+        }
+        .ps-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.82rem;
+            color: #ccc;
+            font-variant-numeric: tabular-nums;
+        }
+        .ps-table th,
+        .ps-table td {
+            text-align: left;
+            padding: 3px 6px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .ps-table th {
+            color: #888;
+            font-weight: 500;
+        }
+        .ps-chosen td {
+            color: white;
+            font-weight: 600;
         }
         /* ---------- Interface Tour ---------- */
         /* Room below the last card, so the tour can scroll any card to the top of its panel */
@@ -1842,9 +1966,12 @@
                                 <div>{{ sonarBanner.detail }}</div>
                                 <div v-if="sonarBanner.redetect" class="sonar-banner__redetect">{{ sonarBanner.redetect }}</div>
                             </div>
-                            <v-btn v-if="sonarBanner.button !== false" small outlined color="white" class="ml-3" :loading="sonarRedetecting" :disabled="sonarRedetecting" @click="redetectPing">
-                                Re-detect Ping
-                            </v-btn>
+                            <div class="sonar-banner__actions">
+                                <v-btn v-if="sonarBanner.button !== false" small outlined color="white" :loading="sonarRedetecting" :disabled="sonarRedetecting" @click="redetectPing">
+                                    Re-detect Ping
+                                </v-btn>
+                                <v-btn small outlined color="white" @click="openPingSetup">Ping setup</v-btn>
+                            </div>
                         </div>
                         <!-- Floating center map button for mobile -->
                         <div class="map-center-button" :class="{ 'map-center-button--disabled': !hasGpsLock }" @click="onCenterMapButtonClick">
@@ -1917,6 +2044,9 @@
                                    data-tour="btn-simulate" @click="toggleSimulation" :disabled="run">
                                 <v-icon left>{{ simulationActive ? 'mdi-stop' : 'mdi-replay' }}</v-icon>
                                 {{ simulationActive ? 'Stop Sim' : 'Simulate' }}
+                            </v-btn>
+                            <v-btn color="teal darken-1" dark rounded elevation="2" data-tour="btn-ping-setup" @click="openPingSetup">
+                                <v-icon left>mdi-access-point-check</v-icon>Ping setup
                             </v-btn>
                         </div>
                         <!-- Center section - Map Controls -->
@@ -2048,6 +2178,109 @@
                     </span>
                 </div>
             </div>
+
+            <!-- Ping setup: how the Ping is connected, what's wrong, and fixes (see ping_setup.py) -->
+            <v-dialog v-model="pingSetup.open" max-width="760" scrollable @keydown.esc="pingSetup.open = false">
+                <v-card class="ps-card">
+                    <v-card-title class="ps-title">
+                        Ping setup
+                        <v-spacer></v-spacer>
+                        <v-btn small text :loading="pingSetup.checking" :disabled="pingSetupFixRunning" @click="pingSetupCheck"><v-icon left small>mdi-refresh</v-icon>Check again</v-btn>
+                        <v-btn icon small @click="pingSetup.open = false" aria-label="Close"><v-icon>mdi-close</v-icon></v-btn>
+                    </v-card-title>
+                    <v-card-text>
+                        <div v-if="!pingSetupDiag" class="ps-loading">
+                            <v-progress-circular indeterminate size="20" width="2" color="#4CAF50"></v-progress-circular> Checking how the Ping is connected…
+                        </div>
+                        <template v-else>
+                            <!-- The path depth takes to this extension -->
+                            <div class="ps-path" :class="pingSetupDiag.source ? 'ps-path--ok' : 'ps-path--bad'">
+                                <v-icon :color="pingSetupDiag.source ? '#4CAF50' : '#ff5252'">{{ pingSetupDiag.source ? 'mdi-check-circle' : 'mdi-close-circle' }}</v-icon>
+                                <div>
+                                    <div class="ps-path__chain">{{ pingSetupPath }}</div>
+                                    <div class="ps-path__sub">
+                                        <template v-if="pingSetupDiag.source">Receiving depth: {{ pingSetupDiag.source.depth_m }} m, confidence {{ pingSetupDiag.source.signal_quality }}%.</template>
+                                        <template v-else>No depth readings are reaching this extension.</template>
+                                        <template v-if="pingSetupDiag.ardupilot_uses_depth !== null"> The autopilot {{ pingSetupDiag.ardupilot_uses_depth ? 'uses' : 'does not use' }} the depth.</template>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div v-for="(f, k) in pingSetupDiag.fixed" :key="'fixed' + k" class="ps-fixed">
+                                <v-icon small color="#4CAF50">mdi-wrench-check</v-icon> <span><b>Fixed:</b> {{ f }}</span>
+                            </div>
+
+                            <div v-if="pingSetupFixRecent && pingSetupFix.message" class="ps-fixjob" :class="'ps-fixjob--' + pingSetupFix.state">
+                                <v-progress-circular v-if="pingSetupFix.state === 'running'" indeterminate size="16" width="2" color="#90CAF9"></v-progress-circular>
+                                <v-icon v-else small :color="pingSetupFix.state === 'done' ? '#4CAF50' : '#ff8a80'">{{ pingSetupFix.state === 'done' ? 'mdi-check' : 'mdi-alert' }}</v-icon>
+                                {{ pingSetupFix.message }}
+                            </div>
+
+                            <div v-if="!pingSetupDiag.problems.length" class="ps-allgood">Everything looks right.</div>
+                            <div v-for="p in pingSetupDiag.problems" :key="p.code" class="ps-problem" :class="'ps-problem--' + p.level">
+                                <div class="ps-problem__title">
+                                    <v-icon small :color="p.level === 'error' ? '#ff5252' : p.level === 'warning' ? '#FFB74D' : '#90CAF9'">{{ p.level === 'info' ? 'mdi-information' : 'mdi-alert' }}</v-icon>
+                                    {{ p.title }}
+                                </div>
+                                <div class="ps-problem__detail">{{ p.detail }}</div>
+                                <template v-if="p.fix">
+                                    <div v-if="pingSetup.confirm === p.fix.id" class="ps-confirm">
+                                        <div><b>{{ p.fix.label }}</b>: {{ p.fix.explanation }}</div>
+                                        <ul><li v-for="c in p.fix.changes" :key="c.param"><code>{{ c.param }}</code> → <code>{{ c.to }}</code></li></ul>
+                                        <div class="ps-hint">The autopilot restarts, which takes about half a minute; the boat must stay disarmed.</div>
+                                        <div class="ps-actions">
+                                            <v-btn small color="primary" :disabled="pingSetupFixRunning" @click="pingSetupApply(p.fix.id)">Change settings and restart autopilot</v-btn>
+                                            <v-btn small text @click="pingSetup.confirm = null">Cancel</v-btn>
+                                        </div>
+                                    </div>
+                                    <div v-else class="ps-actions">
+                                        <v-btn small color="primary" :disabled="!!p.fix.blocked || pingSetupFixRunning" @click="pingSetup.confirm = p.fix.id">
+                                            <v-icon left small>mdi-wrench</v-icon>{{ p.fix.label }}
+                                        </v-btn>
+                                        <span v-if="p.fix.blocked" class="ps-hint">{{ p.fix.blocked }}</span>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <v-expansion-panels flat class="ps-details">
+                                <v-expansion-panel>
+                                    <v-expansion-panel-header class="px-0">Details</v-expansion-panel-header>
+                                    <v-expansion-panel-content>
+                                        <div class="ps-section">Depth messages seen</div>
+                                        <div v-if="!pingSetupDiag.sources.length" class="ps-hint">None.</div>
+                                        <table v-else class="ps-table">
+                                            <tr><th>From</th><th>System / component</th><th>Rate</th><th>Last</th><th>Depth</th><th>Confidence</th></tr>
+                                            <tr v-for="s in pingSetupDiag.sources" :key="s.system + '-' + s.component" :class="{ 'ps-chosen': pingSetupDiag.source && s.system === pingSetupDiag.source.system && s.component === pingSetupDiag.source.component }">
+                                                <td>{{ s.kind === 'blueos_ping' ? 'BlueOS Ping service' : 'Autopilot' }}{{ s.down ? '' : ' (not pointing down)' }}</td>
+                                                <td>{{ s.system }} / {{ s.component }}</td>
+                                                <td>{{ s.hz }} Hz</td>
+                                                <td>{{ s.age_s === null ? '?' : s.age_s + ' s ago' }}</td>
+                                                <td>{{ s.depth_m }} m</td>
+                                                <td>{{ s.signal_quality }}%</td>
+                                            </tr>
+                                        </table>
+                                        <div class="ps-section">BlueOS Ping service</div>
+                                        <div class="ps-hint" v-if="pingSetupDiag.ping_service.error">{{ pingSetupDiag.ping_service.error }}</div>
+                                        <div class="ps-hint" v-else-if="!(pingSetupDiag.ping_service.sensors || []).length">No Ping detected.</div>
+                                        <div class="ps-hint" v-for="s in pingSetupDiag.ping_service.sensors || []" :key="s.port">Ping on {{ s.port }}, MAVLink output {{ s.mavlink ? 'on' : 'off' }}</div>
+                                        <div class="ps-section">Autopilot</div>
+                                        <div class="ps-hint" v-if="pingSetupDiag.autopilot.system === null || pingSetupDiag.autopilot.system === undefined">Not connected.</div>
+                                        <div class="ps-hint" v-else>
+                                            {{ pingSetupDiag.autopilot.board || 'Board ?' }}, ArduPilot {{ pingSetupDiag.autopilot.firmware || '?' }}, system {{ pingSetupDiag.autopilot.system }},
+                                            {{ pingSetupDiag.autopilot.armed ? 'armed' : 'disarmed' }}.
+                                            RNGFND1_TYPE = {{ pingSetupDiag.autopilot.rngfnd1_type === null ? '?' : pingSetupDiag.autopilot.rngfnd1_type }}
+                                            ({{ {0: 'none', 10: 'MAVLink', 23: 'Ping on a serial port'}[pingSetupDiag.autopilot.rngfnd1_type] || 'other rangefinder' }}),
+                                            RNGFND1_ORIENT = {{ pingSetupDiag.autopilot.rngfnd1_orient === null ? '?' : pingSetupDiag.autopilot.rngfnd1_orient }}.
+                                            <template v-for="r in pingSetupDiag.autopilot.rangefinder_ports"> SERIAL{{ r.serial }}{{ r.device ? ' (' + r.device + ')' : '' }} is a rangefinder port at {{ r.baud }}.</template>
+                                        </div>
+                                        <div class="ps-hint mt-2">Checked {{ pmFormatTime(pingSetupDiag.checked_at).local }}.</div>
+                                    </v-expansion-panel-content>
+                                </v-expansion-panel>
+                            </v-expansion-panels>
+                        </template>
+                    </v-card-text>
+                </v-card>
+            </v-dialog>
 
             <!-- Interface Tour: dims everything but the step's target, which stays clickable for "Try it" steps -->
             <div v-if="tour.active" class="tour-layer">
@@ -2369,6 +2602,8 @@
                     // Tabs
                     activeTab: 0,
                     filesUrl: '',                    // BlueOS file browser, set when the Files tab is first opened
+                    // Ping setup panel (/ping_setup)
+                    pingSetup: { open: false, status: null, checking: false, confirm: null },
                     // Interface Tour (steps in static/js/tour.js)
                     tour: {
                         active: false,
@@ -2472,11 +2707,16 @@
                             detail: (src.ever_received
                                 ? `The Ping sonar stopped sending readings ${secs} s ago.`
                                 : `The Ping sonar has not sent a reading since recording started (${secs} s).`)
-                                + (src.rows ? ` Positions are still logged, but ${src.rows_without_depth} of ${src.rows} rows have no depth.` : ''),
+                                + (src.rows ? ` Positions are still logged, but ${src.rows_without_depth} of ${src.rows} rows have no depth.` : '')
+                                + (src.setup_problem ? ` ${src.setup_problem.title}: open Ping setup for details.` : ''),
                             redetect
                         };
                     }
                     if (src.receiving) return null;
+                    if (src.setup_problem) {
+                        // The Ping setup check knows what is wrong (covers a Ping wired to the autopilot too).
+                        return { level: 'warning', title: src.setup_problem.title, detail: src.setup_problem.detail, redetect };
+                    }
                     const noPing = Array.isArray(src.sensors) && src.sensors.length === 0;
                     if (!noPing && !src.ping_service_error && !redetect) return null;
                     return {
@@ -2631,6 +2871,34 @@
                 },
                 pmQcAltWarnings() {
                     return this.pm.qc ? this.pm.qc.altitude_warnings.filter(a => !this.pmIsIgnored('alt:' + a.file)) : [];
+                },
+                pingSetupDiag() {
+                    return this.pingSetup.status && this.pingSetup.status.diagnosis;
+                },
+                pingSetupFix() {
+                    return (this.pingSetup.status && this.pingSetup.status.fix) || { state: 'idle' };
+                },
+                pingSetupFixRunning() {
+                    return this.pingSetupFix.state === 'running';
+                },
+                pingSetupFixRecent() {
+                    // A fix's outcome shows while it runs and for two minutes after, like Re-detect's.
+                    const f = this.pingSetupFix;
+                    return f.state === 'running' || (f.state !== 'idle' && f.at && Date.now() / 1000 - f.at < 120);
+                },
+                pingSetupPath() {
+                    // The route depth takes to this extension, as one line.
+                    const d = this.pingSetupDiag;
+                    if (!d) return '';
+                    const sensor = (d.ping_service.sensors || [])[0];
+                    const apPort = (d.autopilot.rangefinder_ports || [])[0];
+                    const apWhere = apPort ? `SERIAL${apPort.serial}${apPort.device ? ' (' + apPort.device + ')' : ''}` : 'an autopilot serial port';
+                    const src = d.source;
+                    if (src && src.kind === 'blueos_ping') return `Ping${sensor ? ' on ' + sensor.port : ''} → BlueOS Ping service → MAVLink, ${src.hz} Hz → this extension`;
+                    if (src) return `Ping on ${apWhere} → autopilot → MAVLink, ${src.hz} Hz → this extension`;
+                    if (d.setup === 'blueos' || d.setup === 'both') return `Ping on ${sensor.port} → BlueOS Ping service → no readings`;
+                    if (d.setup === 'ardupilot') return `Ping on ${apWhere} → autopilot → no readings`;
+                    return 'No Ping found';
                 },
                 liveLegendTicks() {
                     // Six evenly spaced labels from the shallowest to the deepest end of the colour range.
@@ -2842,6 +3110,44 @@
                             this.map.invalidateSize();
                         }
                     });
+                },
+
+                // ---------- Ping setup ----------
+                async openPingSetup() {
+                    this.pingSetup.open = true;
+                    this.pingSetup.confirm = null;
+                    try {
+                        this.pingSetup.status = (await axios.get('ping_setup')).data;
+                    } catch (e) {
+                        this.pingSetup.status = null;
+                    }
+                    if (this.pingSetupFixRunning) this.pingSetupPoll();
+                },
+                async pingSetupCheck() {
+                    this.pingSetup.checking = true;
+                    try {
+                        this.pingSetup.status = (await axios.post('ping_setup/check')).data;
+                    } catch (e) { /* keep the last result */ }
+                    this.pingSetup.checking = false;
+                },
+                async pingSetupApply(fixId) {
+                    this.pingSetup.confirm = null;
+                    try {
+                        this.pingSetup.status = (await axios.post('ping_setup/fix', { id: fixId })).data;
+                    } catch (e) {
+                        if (e.response && e.response.data) this.pingSetup.status = e.response.data;
+                    }
+                    this.pingSetupPoll();
+                },
+                async pingSetupPoll() {
+                    // Follow a fix (it restarts the autopilot, so it takes a while).
+                    while (this.pingSetup.open) {
+                        await new Promise(r => setTimeout(r, 1500));
+                        try {
+                            this.pingSetup.status = (await axios.get('ping_setup')).data;
+                        } catch (e) { /* try again */ }
+                        if (!this.pingSetupFixRunning) break;
+                    }
                 },
 
                 // ---------- Interface Tour ----------

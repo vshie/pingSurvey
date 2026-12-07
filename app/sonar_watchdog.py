@@ -59,9 +59,11 @@ def distance_age_s(distance_json):
 class SonarWatchdog:
     """Tracks whether the logger is receiving live depth, and runs re-detection."""
 
-    def __init__(self, on_redetected=None):
+    def __init__(self, on_redetected=None, check_setup=None):
         self._lock = threading.Lock()
         self._on_redetected = on_redetected  # called after BlueOS finds the Ping again
+        # Runs ping_setup's check (applying its harmless fixes) and returns the diagnosis, or None.
+        self._check_setup = check_setup
         self._session_start = None
         self._last_depth_at = None
         self._last_row_at = None
@@ -143,6 +145,26 @@ class SonarWatchdog:
         return True
 
     def _run_redetect(self):
+        # First see how the Ping is connected: switching on the Ping service's MAVLink output may be all it
+        # takes, and restarting the Ping service does nothing for a Ping wired to the autopilot.
+        diagnosis = None
+        if self._check_setup:
+            self._set('running', 'Checking how the Ping is connected…')
+            try:
+                diagnosis = self._check_setup()
+            except Exception:
+                diagnosis = None
+        if diagnosis:
+            if diagnosis.get('fixed'):
+                if self._on_redetected:
+                    self._on_redetected()
+                self._set('found', ' '.join(diagnosis['fixed']) + ' Depth data should arrive within a few seconds.')
+                return
+            if diagnosis.get('setup') == 'ardupilot':
+                errors = [p for p in diagnosis.get('problems', []) if p.get('level') == 'error']
+                self._set('failed', (errors[0]['title'] + '. ' + errors[0]['detail']) if errors else
+                          'The Ping is wired to the autopilot, which is set up for it. Open Ping setup for details.')
+                return
         sensors, error = ping_service_sensors()
         if error:
             self._set('failed', f"{error}. Restart BlueOS to make it look for the Ping again.")

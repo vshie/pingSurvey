@@ -165,7 +165,11 @@ const PING_TOUR_STEPS = [
             it switched on, for example if the sonar's cable was loose or it powered up late.</p>
             <p>The banner has a <b>Re-detect Ping</b> button that asks the boat to search for the sonar again
             without restarting anything. The extension also tries this once by itself a few seconds after
-            recording starts.</p>`
+            recording starts.</p>
+            <p><b>Ping setup</b> (in the banner, and next to Simulate) shows how the Ping is connected: through
+            BlueOS, or straight to the autopilot. It fixes simple problems by itself, such as the Ping's
+            MAVLink output being switched off, and offers a one-click fix for settings that need the
+            autopilot to restart.</p>`
     },
     {
         section: 'Live Survey',

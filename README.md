@@ -59,6 +59,23 @@ The extension watches for this:
 - **Re-detect Ping** asks BlueOS to look again. When BlueOS lists no Ping, the extension restarts the BlueOS Ping service (through BlueOS Commander) so it probes the ports again; this takes about 10–15 seconds. If BlueOS already lists the Ping, nothing is restarted and the banner explains what to check instead.
 - If a recording has gone 6 seconds without any depth, the extension re-detects once automatically.
 
+### Ping setup
+
+The extension reads depth as MAVLink `DISTANCE_SENSOR` messages, which reach it one of two ways:
+
+- **Through BlueOS** (the BlueBoat standard): the Ping is wired to the vehicle computer and the BlueOS
+  Ping service reads it, sending about five readings a second. Its MAVLink output is **off** when BlueOS
+  first finds a Ping; the extension switches it on.
+- **Through the autopilot**: the Ping is wired to a serial port ArduPilot reads (`RNGFND1_TYPE = 23`, the
+  port's `SERIALn_PROTOCOL = 9` and `SERIALn_BAUD = 115`). ArduPilot sends depth once a second by default;
+  the extension asks it for five.
+
+**Ping setup** (next to Simulate, and in the no-depth banner) shows which way this vehicle uses, where the
+readings come from and whether the autopilot uses them too. Harmless fixes are applied automatically
+(switching on the Ping service's output, asking for a faster rate). Fixes that change autopilot
+parameters, such as setting `RNGFND1_TYPE = 10` so ArduPilot also uses a Ping read by BlueOS, are offered as
+a button, need the vehicle disarmed, and restart the autopilot.
+
 ### Cockpit Integration
 
 The extension tells Cockpit what it offers through `cockpit_extras.json`:
