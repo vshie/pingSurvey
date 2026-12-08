@@ -10,7 +10,7 @@ COPY app /app
 
 EXPOSE 5420/tcp
 
-LABEL version="1.3.0-beta.1"
+LABEL version="1.3.0-beta.2"
 
 ARG IMAGE_NAME
 
